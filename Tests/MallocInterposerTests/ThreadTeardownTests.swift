@@ -11,8 +11,10 @@
 import Foundation
 import Testing
 
-#if canImport(Darwin)
-    private final class TeardownBundleMarker {}
+#if canImport(Darwin) || os(Linux)
+    #if canImport(Darwin)
+        private final class TeardownBundleMarker {}
+    #endif
 
     /// Nested in `AlignedPointerSafetyTests` so it inherits `.serialized`.
     extension AlignedPointerSafetyTests {
@@ -20,7 +22,9 @@ import Testing
         /// destructor has freed the thread's counter block (other TSD
         /// destructors, the runtime's per-thread cleanup), must be counted and
         /// must not write into the freed block. Runs `ThreadTeardownProbe` with
-        /// the interposer dylib preloaded, as package-benchmark loads it.
+        /// the interposer library preloaded, as package-benchmark loads it:
+        /// `DYLD_INSERT_LIBRARIES` on Darwin, `LD_PRELOAD` on Linux, so each
+        /// platform's interposer source is exercised.
         struct ThreadTeardownTests {
             @Test
             func lateAllocationsAreCounted() throws {
@@ -32,17 +36,41 @@ import Testing
                 try runProbe(threads: 2_000, late: 16)
             }
 
+            #if canImport(Darwin)
+                private static let libraryName = "libMallocInterposerSwift.dylib"
+                private static let preloadVariable = "DYLD_INSERT_LIBRARIES"
+
+                /// The probe and the dylib are built next to the test bundle.
+                private static func buildDirectory() -> URL {
+                    Bundle(for: TeardownBundleMarker.self).bundleURL.deletingLastPathComponent()
+                }
+            #else
+                private static let libraryName = "libMallocInterposerSwift.so"
+                private static let preloadVariable = "LD_PRELOAD"
+
+                /// The probe and the shared library are built next to the test
+                /// executable (`<Package>PackageTests.xctest`).
+                private static func buildDirectory() -> URL {
+                    URL(fileURLWithPath: "/proc/self/exe").resolvingSymlinksInPath().deletingLastPathComponent()
+                }
+            #endif
+
             private func runProbe(threads: Int, late: Int) throws {
-                let buildDirectory = Bundle(for: TeardownBundleMarker.self).bundleURL.deletingLastPathComponent()
+                let buildDirectory = Self.buildDirectory()
                 let probe = buildDirectory.appendingPathComponent("ThreadTeardownProbe")
-                let dylib = buildDirectory.appendingPathComponent("libMallocInterposerSwift.dylib")
+                let library = buildDirectory.appendingPathComponent(Self.libraryName)
                 try #require(FileManager.default.isExecutableFile(atPath: probe.path), "probe not found at \(probe.path)")
-                try #require(FileManager.default.fileExists(atPath: dylib.path), "dylib not found at \(dylib.path)")
+                try #require(FileManager.default.fileExists(atPath: library.path), "library not found at \(library.path)")
 
                 let process = Process()
                 process.executableURL = probe
                 process.arguments = [String(threads), String(late)]
-                process.environment = ["DYLD_INSERT_LIBRARIES": dylib.path]
+                // Inherit the environment so that, under --enable-code-coverage,
+                // the preloaded library writes its profile where SwiftPM collects
+                // it (LLVM_PROFILE_FILE).
+                var environment = ProcessInfo.processInfo.environment
+                environment[Self.preloadVariable] = library.path
+                process.environment = environment
                 try process.run()
                 process.waitUntilExit()
 

@@ -62,7 +62,11 @@ let package = Package(
         // this package: it runs with the interposer dylib preloaded.
         .executableTarget(
             name: "ThreadTeardownProbe",
-            path: "Tests/ThreadTeardownProbe"
+            path: "Tests/ThreadTeardownProbe",
+            linkerSettings: [
+                .linkedLibrary("dl", .when(platforms: [.linux])),
+                .linkedLibrary("pthread", .when(platforms: [.linux])),
+            ]
         ),
         // Non-allocating thread-local state for the reference allocation hook
         // in the tests; in C because Swift has no such thread-local.
